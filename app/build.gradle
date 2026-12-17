@@ -10,15 +10,26 @@ android {
         applicationId "com.lmc.zoomwheel"
         minSdk 29
         targetSdk 35
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
+    }
+
+    signingConfigs {
+        fixedKey {
+            storeFile file("lmczoomwheel.jks")
+            storePassword "lmczoom123"
+            keyAlias "lmczoom"
+            keyPassword "lmczoom123"
+        }
     }
 
     buildTypes {
         debug {
+            signingConfig signingConfigs.fixedKey
             minifyEnabled false
         }
         release {
+            signingConfig signingConfigs.fixedKey
             minifyEnabled false
         }
     }

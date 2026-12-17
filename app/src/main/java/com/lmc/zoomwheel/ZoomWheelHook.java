@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
@@ -24,9 +25,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class ZoomWheelHook implements IXposedHookLoadPackage {
 
     private static final String TARGET_PKG = "com.ss.android.ugc.aweme";
-    private static final String CAMERA_ACTIVITY =
-            "com.google.android.apps.camera.legacy.app.activity.main.CameraActivity";
-    private static final String WHEEL_TAG = "LMC_ARC_ZOOM_WHEEL";
+    private static final String WHEEL_TAG = "LMC_ARC_ZOOM_WHEEL_V2";
 
     private static WeakReference<SeekBar> zoomSeekBarRef = new WeakReference<>(null);
     private static WeakReference<SeekBar.OnSeekBarChangeListener> seekBarListenerRef = new WeakReference<>(null);
@@ -43,88 +42,74 @@ public class ZoomWheelHook implements IXposedHookLoadPackage {
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
         if (!TARGET_PKG.equals(lpparam.packageName)) return;
 
-        XposedBridge.log("[LMCZoomWheel] Loaded in " + lpparam.packageName);
-
-        // 1. Capture LMC's zoom_slider SeekBar & listener cleanly without reflection
-        XposedHelpers.findAndHookMethod(
-                SeekBar.class,
-                "setOnSeekBarChangeListener",
-                SeekBar.OnSeekBarChangeListener.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        SeekBar sb = (SeekBar) param.thisObject;
-                        SeekBar.OnSeekBarChangeListener l = (SeekBar.OnSeekBarChangeListener) param.args[0];
-                        if (l == null) return;
-                        try {
-                            int id = sb.getId();
-                            if (id != View.NO_ID) {
-                                String entry = sb.getResources().getResourceEntryName(id);
-                                if ("zoom_slider".equals(entry)) {
-                                    zoomSeekBarRef = new WeakReference<>(sb);
-                                    seekBarListenerRef = new WeakReference<>(l);
-                                }
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                }
-        );
-
-        // 2. Inject ArcZoomWheelView on CameraActivity.onResume
-        XposedHelpers.findAndHookMethod(
-                CAMERA_ACTIVITY,
-                lpparam.classLoader,
-                "onResume",
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        Activity act = (Activity) param.thisObject;
-                        new Handler(Looper.getMainLooper()).postDelayed(() -> attachWheel(act), 450);
-                    }
-                }
-        );
-
-        // 3. Auto-calibrate GCam's logarithmic SeekBar max factor from ZoomKnob text
         try {
+            XposedBridge.log("[LMCZoomWheel v2] Initializing in " + lpparam.packageName);
+
+            // 1. Capture LMC's zoom_slider SeekBar & listener cleanly
             XposedHelpers.findAndHookMethod(
-                    TextView.class,
-                    "setText",
-                    CharSequence.class,
-                    TextView.BufferType.class,
+                    SeekBar.class,
+                    "setOnSeekBarChangeListener",
+                    SeekBar.OnSeekBarChangeListener.class,
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            TextView tv = (TextView) param.thisObject;
-                            TextView knob = zoomKnobRef.get();
-                            if (knob == null || tv != knob) return;
-                            CharSequence cs = (CharSequence) param.args[0];
-                            if (cs == null) return;
-                            float displayed = parseFirstFloat(cs.toString());
-                            SeekBar sb = zoomSeekBarRef.get();
-                            if (displayed > 1.15f && sb != null && sb.getMax() > 0) {
-                                float frac = sb.getProgress() / (float) sb.getMax();
-                                if (frac > 0.05f && frac < 0.95f) {
-                                    float estMax = (float) Math.exp(Math.log(displayed) / frac);
-                                    if (estMax >= 4.0f && estMax <= 40.0f) {
-                                        calibratedMaxFactor = estMax;
+                            try {
+                                SeekBar sb = (SeekBar) param.thisObject;
+                                SeekBar.OnSeekBarChangeListener l = (SeekBar.OnSeekBarChangeListener) param.args[0];
+                                if (sb == null || l == null) return;
+                                int id = sb.getId();
+                                if (id != View.NO_ID) {
+                                    String entry = sb.getResources().getResourceEntryName(id);
+                                    if ("zoom_slider".equals(entry)) {
+                                        zoomSeekBarRef = new WeakReference<>(sb);
+                                        seekBarListenerRef = new WeakReference<>(l);
+                                        XposedBridge.log("[LMCZoomWheel v2] Captured zoom_slider (max=" + sb.getMax() + ")");
                                     }
                                 }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+            );
+
+            // 2. Hook Activity.onResume (guaranteed to exist) and filter for CameraActivity
+            XposedHelpers.findAndHookMethod(
+                    Activity.class,
+                    "onResume",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Activity act = (Activity) param.thisObject;
+                                if (act == null) return;
+                                String cls = act.getClass().getName();
+                                if (cls.contains("CameraActivity") || cls.contains("CameraLauncher")) {
+                                    new Handler(Looper.getMainLooper()).postDelayed(() -> attachWheel(act), 650);
+                                }
+                            } catch (Throwable t) {
+                                XposedBridge.log("[LMCZoomWheel v2] onResume error: " + t);
                             }
                         }
                     }
             );
         } catch (Throwable t) {
-            XposedBridge.log(t);
+            XposedBridge.log("[LMCZoomWheel v2] init error: " + t);
         }
     }
 
     private static void attachWheel(Activity act) {
-        if (act == null || act.isFinishing()) return;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
         try {
             Resources res = act.getResources();
             String pkg = act.getPackageName();
 
-            int zoomAreaId = res.getIdentifier("zoom_slider_area", "id", pkg);
+            // Attach ONLY to android.R.id.content (plain FrameLayout) - NEVER to ConstraintLayout!
+            View contentView = act.findViewById(android.R.id.content);
+            if (!(contentView instanceof ViewGroup)) {
+                XposedBridge.log("[LMCZoomWheel v2] android.R.id.content not found");
+                return;
+            }
+            ViewGroup contentGroup = (ViewGroup) contentView;
+
             int zoomUiId = res.getIdentifier("zoom_ui", "id", pkg);
             int zoomToggleId = res.getIdentifier("zoom_toggle_ui", "id", pkg);
             int sliderBgId = res.getIdentifier("slider_background", "id", pkg);
@@ -133,12 +118,6 @@ public class ZoomWheelHook implements IXposedHookLoadPackage {
             int zoomKnobId = res.getIdentifier("zoom_knob", "id", pkg);
 
             View zoomUi = (zoomUiId != 0) ? act.findViewById(zoomUiId) : null;
-            View zoomArea = (zoomAreaId != 0) ? act.findViewById(zoomAreaId) : null;
-
-            // Fix Hebrew RTL mirroring bug on built-in ZoomUi
-            if (zoomUi != null) {
-                zoomUi.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-            }
             if (zoomKnobId != 0) {
                 View k = act.findViewById(zoomKnobId);
                 if (k instanceof TextView) {
@@ -146,7 +125,7 @@ public class ZoomWheelHook implements IXposedHookLoadPackage {
                 }
             }
 
-            // Visually hide buggy stock pill while keeping zoom_slider alive
+            // Visually hide buggy stock bottom pill without altering its layout or ConstraintSet
             hideVisually(act.findViewById(zoomToggleId));
             hideVisually(act.findViewById(sliderBgId));
             hideVisually(act.findViewById(toggleBkId));
@@ -154,37 +133,21 @@ public class ZoomWheelHook implements IXposedHookLoadPackage {
 
             detectActiveLensFromAuxButtons(act);
 
-            ViewGroup host = (zoomArea instanceof ViewGroup) ? (ViewGroup) zoomArea
-                    : (zoomUi instanceof ViewGroup ? (ViewGroup) zoomUi : null);
-            if (host == null) return;
-
-            host.setClipChildren(false);
-            host.setClipToPadding(false);
-
-            float density = res.getDisplayMetrics().density;
-            int wheelHeightPx = (int) (165f * density);
-
-            ArcZoomWheelView wheel = host.findViewWithTag(WHEEL_TAG);
+            ArcZoomWheelView wheel = contentGroup.findViewWithTag(WHEEL_TAG);
             if (wheel == null) {
                 wheel = new ArcZoomWheelView(act);
+                wheel.setId(View.generateViewId());
                 wheel.setTag(WHEEL_TAG);
-                wheel.setElevation(24f * density);
-                ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams(
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        wheelHeightPx
+                        ViewGroup.LayoutParams.MATCH_PARENT
                 );
-                host.addView(wheel, lp);
+                contentGroup.addView(wheel, lp);
+                XposedBridge.log("[LMCZoomWheel v2] Added ArcZoomWheelView to android.R.id.content");
             }
 
-            final ArcZoomWheelView finalWheel = wheel;
-            final View anchor = (zoomUi != null) ? zoomUi : host;
-            anchor.post(() -> {
-                int targetBottom = (zoomUi != null && zoomUi.getBottom() > wheelHeightPx)
-                        ? zoomUi.getBottom()
-                        : (host.getHeight() - (int) (60f * density));
-                finalWheel.setTranslationY(Math.max(0, targetBottom - wheelHeightPx));
-            });
-
+            wheel.setAnchorView(zoomUi);
+            wheel.bringToFront();
             wheel.setCurrentZoomSilently(currentLensBaseZoom);
             wheel.setOnZoomChangeListener((targetZoom, isFinal) -> handleZoomRequest(act, targetZoom, isFinal));
 
@@ -192,72 +155,90 @@ public class ZoomWheelHook implements IXposedHookLoadPackage {
                     (System.currentTimeMillis() - pendingZoomTimestamp) < 3500L) {
                 final float target = pendingZoomAfterLensSwitch;
                 pendingZoomAfterLensSwitch = -1f;
+                final ArcZoomWheelView finalWheel = wheel;
                 new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                    finalWheel.setCurrentZoomSilently(target);
-                    applySeekBarZoom(target);
-                }, 400);
+                    try {
+                        finalWheel.setCurrentZoomSilently(target);
+                        applySeekBarZoom(target);
+                    } catch (Throwable ignored) {}
+                }, 450);
             }
         } catch (Throwable t) {
-            XposedBridge.log(t);
+            XposedBridge.log("[LMCZoomWheel v2] attachWheel error: " + t);
         }
     }
 
     private static void hideVisually(View v) {
         if (v != null) {
             v.setAlpha(0f);
-            v.setClickable(false);
-            v.setFocusable(false);
         }
     }
 
     private static void handleZoomRequest(Activity act, float targetZoom, boolean isFinal) {
-        float desiredLens;
-        if (targetZoom < 0.95f) {
-            desiredLens = ArcZoomWheelView.UW_ZOOM;
-        } else if (targetZoom >= 3.35f) {
-            desiredLens = ArcZoomWheelView.TELE_ZOOM;
-        } else {
-            desiredLens = ArcZoomWheelView.MAIN_24MM;
-        }
+        try {
+            float desiredLens;
+            if (targetZoom < 0.95f) {
+                desiredLens = ArcZoomWheelView.UW_ZOOM;
+            } else if (targetZoom >= 3.35f) {
+                desiredLens = ArcZoomWheelView.TELE_ZOOM;
+            } else {
+                desiredLens = ArcZoomWheelView.MAIN_24MM;
+            }
 
-        boolean needLensSwitch = Math.abs(desiredLens - currentLensBaseZoom) > 0.15f;
+            boolean needLensSwitch = Math.abs(desiredLens - currentLensBaseZoom) > 0.15f;
 
-        if (needLensSwitch) {
-            if (isFinal || desiredLens == ArcZoomWheelView.UW_ZOOM || desiredLens == ArcZoomWheelView.TELE_ZOOM) {
-                View targetBtn = findAuxButtonForLens(act, desiredLens);
-                if (targetBtn != null) {
-                    currentLensBaseZoom = desiredLens;
-                    pendingZoomAfterLensSwitch = targetZoom;
-                    pendingZoomTimestamp = System.currentTimeMillis();
-                    targetBtn.performClick();
-                    return;
+            if (needLensSwitch) {
+                if (isFinal || desiredLens == ArcZoomWheelView.UW_ZOOM || desiredLens == ArcZoomWheelView.TELE_ZOOM) {
+                    View targetBtn = findAuxButtonForLens(act, desiredLens);
+                    if (targetBtn != null) {
+                        currentLensBaseZoom = desiredLens;
+                        pendingZoomAfterLensSwitch = targetZoom;
+                        pendingZoomTimestamp = System.currentTimeMillis();
+                        targetBtn.performClick();
+                        return;
+                    }
                 }
             }
-        }
 
-        applySeekBarZoom(targetZoom);
+            applySeekBarZoom(targetZoom);
+        } catch (Throwable t) {
+            XposedBridge.log("[LMCZoomWheel v2] handleZoomRequest error: " + t);
+        }
     }
 
     private static void applySeekBarZoom(float targetZoom) {
-        SeekBar sb = zoomSeekBarRef.get();
-        SeekBar.OnSeekBarChangeListener l = seekBarListenerRef.get();
-        if (sb == null || sb.getMax() <= 0) return;
+        try {
+            SeekBar sb = zoomSeekBarRef.get();
+            SeekBar.OnSeekBarChangeListener l = seekBarListenerRef.get();
+            if (sb == null || sb.getMax() <= 0) return;
 
-        float relativeRatio = targetZoom / currentLensBaseZoom;
-        if (relativeRatio < 1.0f) relativeRatio = 1.0f;
-
-        float maxF = Math.max(4.0f, calibratedMaxFactor);
-        float frac = (float) (Math.log(relativeRatio) / Math.log(maxF));
-        frac = Math.max(0f, Math.min(1f, frac));
-
-        int progress = Math.round(frac * sb.getMax());
-        sb.setProgress(progress);
-        if (l != null) {
-            try {
-                l.onProgressChanged(sb, progress, true);
-            } catch (Throwable t) {
-                XposedBridge.log(t);
+            // Opportunistic calibration from ZoomKnob text if visible
+            TextView knob = zoomKnobRef.get();
+            if (knob != null && knob.getText() != null) {
+                float displayed = parseFirstFloat(knob.getText().toString());
+                float curFrac = sb.getProgress() / (float) sb.getMax();
+                if (displayed > 1.15f && curFrac > 0.05f && curFrac < 0.95f) {
+                    float estMax = (float) Math.exp(Math.log(displayed) / curFrac);
+                    if (estMax >= 4.0f && estMax <= 40.0f) {
+                        calibratedMaxFactor = estMax;
+                    }
+                }
             }
+
+            float relativeRatio = targetZoom / currentLensBaseZoom;
+            if (relativeRatio < 1.0f) relativeRatio = 1.0f;
+
+            float maxF = Math.max(4.0f, calibratedMaxFactor);
+            float frac = (float) (Math.log(relativeRatio) / Math.log(maxF));
+            frac = Math.max(0f, Math.min(1f, frac));
+
+            int progress = Math.round(frac * sb.getMax());
+            sb.setProgress(progress);
+            if (l != null) {
+                l.onProgressChanged(sb, progress, true);
+            }
+        } catch (Throwable t) {
+            XposedBridge.log("[LMCZoomWheel v2] applySeekBarZoom error: " + t);
         }
     }
 

@@ -9,7 +9,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="OnePlus-style Arc Zoom Wheel (0.7x, 24/28/35mm, 2x, 3.4x+) + RTL Zoom Fix for LMC 9.6" />
+            android:value="OnePlus-style Arc Zoom Wheel (0.7x, 24/28/35mm, 2x, 3.4x+) for LMC 9.6" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />
