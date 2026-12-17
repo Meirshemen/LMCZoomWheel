@@ -12,12 +12,11 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.lang.ref.WeakReference;
 import java.util.Locale;
 
 /**
- * Crash-safe overlay Zoom Pill + expandable semi-circular Arc Dial.
- * Attached to android.R.id.content (FrameLayout) so it NEVER triggers ConstraintSet crashes.
+ * OnePlus-style Zoom Pill + expandable semi-circular Arc Dial.
+ * Compact window height so it never blocks viewfinder taps or the shutter button.
  */
 public class ArcZoomWheelView extends View {
 
@@ -47,11 +46,8 @@ public class ArcZoomWheelView extends View {
     private final Paint indicatorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
     private final RectF arcBgRect = new RectF();
-    private final int[] myLoc = new int[2];
-    private final int[] anchorLoc = new int[2];
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private WeakReference<View> anchorViewRef = new WeakReference<>(null);
 
     private float currentZoom = MAIN_24MM;
     private int mainCycleIndex = 0;
@@ -60,7 +56,6 @@ public class ArcZoomWheelView extends View {
     private float touchDownX;
     private float downZoom;
     private int lastHapticBucket = -1;
-    private float lastAnchorBottomY = -1f;
 
     private OnZoomChangeListener listener;
 
@@ -76,7 +71,7 @@ public class ArcZoomWheelView extends View {
         this.density = context.getResources().getDisplayMetrics().density;
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
 
-        bgPaint.setColor(0x99000000);
+        bgPaint.setColor(0xB3000000);
         bgPaint.setStyle(Paint.Style.FILL);
 
         activeCirclePaint.setColor(0xFFFFFFFF);
@@ -101,11 +96,6 @@ public class ArcZoomWheelView extends View {
         indicatorPaint.setColor(0xFFFFD54F);
         indicatorPaint.setStrokeWidth(2.8f * density);
         indicatorPaint.setStrokeCap(Paint.Cap.ROUND);
-    }
-
-    public void setAnchorView(View anchor) {
-        this.anchorViewRef = new WeakReference<>(anchor);
-        invalidate();
     }
 
     public void setOnZoomChangeListener(OnZoomChangeListener l) {
@@ -148,60 +138,34 @@ public class ArcZoomWheelView extends View {
         return String.format(Locale.US, "%.1fx", z);
     }
 
-    private boolean isAnchorVisible() {
-        View anchor = anchorViewRef.get();
-        if (anchor == null) return true;
-        return anchor.isShown() && anchor.getWidth() > 0 && anchor.getHeight() > 0;
-    }
-
-    private float resolveAnchorBottomY(int h) {
-        View anchor = anchorViewRef.get();
-        if (anchor != null && anchor.isShown() && anchor.getHeight() > 0) {
-            getLocationInWindow(myLoc);
-            anchor.getLocationInWindow(anchorLoc);
-            float bottom = (anchorLoc[1] - myLoc[1]) + anchor.getHeight();
-            if (bottom > 100f * density && bottom < h) {
-                lastAnchorBottomY = bottom;
-                return bottom;
-            }
-        }
-        if (lastAnchorBottomY > 0f) return lastAnchorBottomY;
-        // Fallback: right above shutter bar (~65% down screen)
-        return h * 0.65f;
-    }
-
     @Override
     protected void onDraw(Canvas canvas) {
-        try {
-            super.onDraw(canvas);
-            int w = getWidth();
-            int h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            if (!isAnchorVisible()) return;
+        super.onDraw(canvas);
+        int w = getWidth();
+        int h = getHeight();
+        if (w <= 0 || h <= 0) return;
 
-            float baseBottomY = resolveAnchorBottomY(h);
-            if (!expanded) {
-                drawCollapsedPill(canvas, w, baseBottomY);
-            } else {
-                drawExpandedArcDial(canvas, w, baseBottomY);
-            }
-        } catch (Throwable ignored) {}
+        if (!expanded) {
+            drawCollapsedPill(canvas, w, h);
+        } else {
+            drawExpandedArcDial(canvas, w, h);
+        }
     }
 
-    private void drawCollapsedPill(Canvas canvas, int w, float baseBottomY) {
-        float pillH = 40f * density;
-        float pillW = 204f * density;
+    private void drawCollapsedPill(Canvas canvas, int w, int h) {
+        float pillH = 42f * density;
+        float pillW = 216f * density;
         float left = (w - pillW) / 2f;
-        float bottom = baseBottomY - 6f * density;
+        float bottom = h - 6f * density;
         float top = bottom - pillH;
         pillRect.set(left, top, left + pillW, bottom);
 
-        bgPaint.setColor(0x99000000);
+        bgPaint.setColor(0xCC000000);
         canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, bgPaint);
 
         float slotW = pillW / PILL_STOPS.length;
         float cy = pillRect.centerY();
-        float circleR = 16.5f * density;
+        float circleR = 17f * density;
 
         int activeIdx = getNearestPillIndex(currentZoom);
 
@@ -233,16 +197,16 @@ public class ArcZoomWheelView extends View {
         }
     }
 
-    private void drawExpandedArcDial(Canvas canvas, int w, float baseBottomY) {
+    private void drawExpandedArcDial(Canvas canvas, int w, int h) {
         float cx = w / 2f;
         float arcRadius = 210f * density;
-        float arcCenterY = baseBottomY + arcRadius - 104f * density;
+        float arcCenterY = h + arcRadius - 104f * density;
 
-        bgPaint.setColor(0xAA000000);
+        bgPaint.setColor(0xCC000000);
         arcBgRect.set(cx - arcRadius, arcCenterY - arcRadius, cx + arcRadius, arcCenterY + arcRadius);
         canvas.drawArc(arcBgRect, 225f, 90f, true, bgPaint);
 
-        float readoutY = arcCenterY - arcRadius - 14f * density;
+        float readoutY = arcCenterY - arcRadius - 12f * density;
         textPaint.setColor(0xFFFFD54F);
         textPaint.setTextSize(14f * density);
         String readout = formatZoomLabel(currentZoom) + "  ·  " + zoomToFocalMm(currentZoom) + "mm";
@@ -314,85 +278,73 @@ public class ArcZoomWheelView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        try {
-            if (!isAnchorVisible()) return false;
+        int action = event.getActionMasked();
+        float x = event.getX();
+        float y = event.getY();
 
-            int action = event.getActionMasked();
-            float x = event.getX();
-            float y = event.getY();
-            float baseBottomY = resolveAnchorBottomY(getHeight());
-
-            if (action == MotionEvent.ACTION_DOWN) {
-                if (!expanded) {
-                    float hitPad = 14f * density;
-                    if (x < pillRect.left - hitPad || x > pillRect.right + hitPad ||
-                        y < pillRect.top - hitPad || y > pillRect.bottom + hitPad) {
-                        return false;
-                    }
-                } else {
-                    if (y < baseBottomY - 140f * density || y > baseBottomY + 12f * density) {
-                        expanded = false;
-                        invalidate();
-                        return false;
-                    }
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (!expanded) {
+                float hitPad = 14f * density;
+                if (x < pillRect.left - hitPad || x > pillRect.right + hitPad ||
+                    y < pillRect.top - hitPad || y > pillRect.bottom + hitPad) {
+                    return false;
                 }
+            }
+            handler.removeCallbacks(collapseRunnable);
+            touchDownX = x;
+            downZoom = currentZoom;
+            dragging = false;
+            return true;
+        }
 
-                handler.removeCallbacks(collapseRunnable);
-                touchDownX = x;
-                downZoom = currentZoom;
-                dragging = false;
-                return true;
+        if (action == MotionEvent.ACTION_MOVE) {
+            float dxTotal = x - touchDownX;
+            if (!dragging && Math.abs(dxTotal) > 8f * density) {
+                dragging = true;
+                expanded = true;
             }
 
-            if (action == MotionEvent.ACTION_MOVE) {
-                float dxTotal = x - touchDownX;
-                if (!dragging && Math.abs(dxTotal) > 8f * density) {
-                    dragging = true;
-                    expanded = true;
-                }
+            if (dragging) {
+                float dragRangePx = 280f * density;
+                float deltaLog = -(x - touchDownX) / dragRangePx;
+                float newZoom = logPosToZoom(zoomToLogPos(downZoom) + deltaLog);
 
-                if (dragging) {
-                    float dragRangePx = 280f * density;
-                    float deltaLog = -(x - touchDownX) / dragRangePx;
-                    float newZoom = logPosToZoom(zoomToLogPos(downZoom) + deltaLog);
-
-                    for (float snap : DIAL_MAJOR_STOPS) {
-                        if (Math.abs(zoomToLogPos(newZoom) - zoomToLogPos(snap)) < 0.012f) {
-                            newZoom = snap;
-                            break;
-                        }
-                    }
-
-                    if (Math.abs(newZoom - currentZoom) > 0.01f) {
-                        currentZoom = newZoom;
-                        int bucket = Math.round(zoomToLogPos(currentZoom) * 35f);
-                        if (bucket != lastHapticBucket) {
-                            lastHapticBucket = bucket;
-                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                        }
-                        if (listener != null) {
-                            listener.onZoomSelected(currentZoom, false);
-                        }
-                        invalidate();
+                for (float snap : DIAL_MAJOR_STOPS) {
+                    if (Math.abs(zoomToLogPos(newZoom) - zoomToLogPos(snap)) < 0.012f) {
+                        newZoom = snap;
+                        break;
                     }
                 }
-                return true;
-            }
 
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                if (!dragging) {
-                    handleTap(x);
-                } else {
-                    dragging = false;
+                if (Math.abs(newZoom - currentZoom) > 0.01f) {
+                    currentZoom = newZoom;
+                    int bucket = Math.round(zoomToLogPos(currentZoom) * 35f);
+                    if (bucket != lastHapticBucket) {
+                        lastHapticBucket = bucket;
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    }
                     if (listener != null) {
-                        listener.onZoomSelected(currentZoom, true);
+                        listener.onZoomSelected(currentZoom, false);
                     }
-                    handler.removeCallbacks(collapseRunnable);
-                    handler.postDelayed(collapseRunnable, 1800);
+                    invalidate();
                 }
-                return true;
             }
-        } catch (Throwable ignored) {}
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (!dragging) {
+                handleTap(x);
+            } else {
+                dragging = false;
+                if (listener != null) {
+                    listener.onZoomSelected(currentZoom, true);
+                }
+                handler.removeCallbacks(collapseRunnable);
+                handler.postDelayed(collapseRunnable, 1800);
+            }
+            return true;
+        }
         return false;
     }
 
