@@ -1,0 +1,125 @@
+name: Auto-Unzip & Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Auto-extract any uploaded ZIP into place
+        run: |
+          python3 - <<'EOF'
+          import os, shutil, subprocess, sys, zipfile
+
+          repo_root = os.getcwd()
+          zips = []
+          for root, dirs, files in os.walk(repo_root):
+              dirs[:] = [d for d in dirs if d not in ('.git', '.github', '_tmp_extract', 'build', '.gradle')]
+              for f in files:
+                  if f.lower().endswith('.zip'):
+                      full = os.path.join(root, f)
+                      rel = os.path.relpath(full, repo_root)
+                      try:
+                          ts = int(subprocess.check_output(
+                              ['git', 'log', '-1', '--format=%ct', '--', rel],
+                              stderr=subprocess.DEVNULL
+                          ).decode().strip() or '0')
+                      except Exception:
+                          ts = 0
+                      zips.append((ts, os.path.getmtime(full), full, rel))
+
+          if not zips:
+              print("No ZIP found — building existing repository files.")
+              sys.exit(0)
+
+          zips.sort(key=lambda x: (x[0], x[1]), reverse=True)
+          chosen_full, chosen_rel = zips[0][2], zips[0][3]
+          print(f"Extracting newest ZIP: {chosen_rel}")
+
+          tmp_dir = os.path.join(repo_root, '_tmp_extract')
+          if os.path.exists(tmp_dir):
+              shutil.rmtree(tmp_dir)
+          os.makedirs(tmp_dir, exist_ok=True)
+
+          with zipfile.ZipFile(chosen_full, 'r') as zf:
+              zf.extractall(tmp_dir)
+
+          project_src = tmp_dir
+          markers = ('settings.gradle', 'settings.gradle.kts', 'build.gradle', 'build.gradle.kts')
+          best_depth = 999
+          for root, dirs, files in os.walk(tmp_dir):
+              dirs[:] = [d for d in dirs if not d.startswith('__MACOSX') and d != '.git']
+              if any(m in files for m in markers):
+                  depth = 0 if root == tmp_dir else len(os.path.relpath(root, tmp_dir).split(os.sep))
+                  if depth < best_depth:
+                      best_depth = depth
+                      project_src = root
+
+          print(f"Detected project root: {os.path.relpath(project_src, tmp_dir)}")
+
+          for sub in ('app/src', 'xposed-api/src'):
+              src_sub = os.path.join(project_src, sub)
+              dst_sub = os.path.join(repo_root, sub)
+              if os.path.isdir(src_sub) and os.path.isdir(dst_sub):
+                  shutil.rmtree(dst_sub)
+
+          for item in os.listdir(project_src):
+              if item in ('.git', '.github', '__MACOSX'):
+                  continue
+              s = os.path.join(project_src, item)
+              d = os.path.join(repo_root, item)
+              if os.path.isdir(s):
+                  shutil.copytree(s, d, dirs_exist_ok=True)
+              else:
+                  shutil.copy2(s, d)
+
+          shutil.rmtree(tmp_dir, ignore_errors=True)
+
+          for _, _, full, rel in zips:
+              if os.path.exists(full):
+                  os.remove(full)
+                  print(f"Removed processed ZIP: {rel}")
+          EOF
+
+      - name: Sync extracted files to repo (optional)
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git reset -- .github || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Auto-extract ZIP into repository [skip ci]"
+            git push
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LMCZoomWheel-APK
+          path: app/build/outputs/apk/debug/*.apk
+          
